@@ -1,0 +1,103 @@
+#include <Wire.h>                      // For I2C communication
+#include <Adafruit_MPU6050.h>         // MPU6050 accelerometer/gyro library
+#include <Adafruit_Sensor.h>
+#include <TinyGPSPlus.h>              // GPS parsing library
+#include <HardwareSerial.h>           // To use additional UART ports
+
+Adafruit_MPU6050 mpu;                 // MPU6050 sensor object
+TinyGPSPlus gps;                      // GPS parser object
+
+#define BUZZER_PIN 25                 // Pin for buzzer
+#define LED_PIN 26                    // Pin for alert LED
+#define BUTTON_PIN 27                 // Pin for push button
+#define CRASH_THRESHOLD 3.0           // Threshold (g-force) to detect accident
+
+HardwareSerial SerialGPS(1);          // UART1 for GPS (RX1 = GPIO16, TX1 = GPIO17)
+HardwareSerial SerialGSM(2);          // UART2 for GSM (RX2 = GPIO4, TX2 = GPIO5)
+
+// Function to send SMS alert
+void sendSMS(String message) {
+  SerialGSM.println("AT+CMGF=1"); // Set SMS text mode
+  delay(100);
+  SerialGSM.println("AT+CMGS=\"+3069XXXXXXXX\""); // Replace with actual phone number
+  delay(100);
+  SerialGSM.print(message);
+  delay(100);
+  SerialGSM.write(26); // CTRL+Z character to send the message
+  delay(1000);
+}
+
+void setup() {
+  Serial.begin(115200);  // Initialize serial monitor
+
+  // Start GPS module
+  SerialGPS.begin(9600, SERIAL_8N1, 16, 17); // RX, TX
+
+  // Start GSM module
+  SerialGSM.begin(9600, SERIAL_8N1, 4, 5);
+
+  // Initialize MPU6050
+  if (!mpu.begin()) {
+    Serial.println("Failed to find MPU6050 sensor!");
+    while (1);
+  }
+
+  pinMode(BUZZER_PIN, OUTPUT);
+  pinMode(LED_PIN, OUTPUT);
+  pinMode(BUTTON_PIN, INPUT_PULLUP);
+}
+
+void loop() {
+  // Read GPS data
+  while (SerialGPS.available() > 0) {
+    gps.encode(SerialGPS.read());
+  }
+
+  // Read acceleration data
+  sensors_event_t a, g, temp;
+  mpu.getEvent(&a, &g, &temp);
+
+  float totalAcc = sqrt(
+    a.acceleration.x * a.acceleration.x +
+    a.acceleration.y * a.acceleration.y +
+    a.acceleration.z * a.acceleration.z
+  );
+
+  // If total acceleration exceeds threshold, trigger alarm
+  if (totalAcc > CRASH_THRESHOLD) {
+    digitalWrite(BUZZER_PIN, HIGH);
+    digitalWrite(LED_PIN, HIGH);
+
+    String location = "Unknown location";
+
+    // If GPS location is valid, format the Google Maps link
+    if (gps.location.isValid()) {
+      location = "https://maps.google.com/?q=" +
+                 String(gps.location.lat(), 6) + "," +
+                 String(gps.location.lng(), 6);
+    }
+
+    // Send alert SMS
+    sendSMS(" Possible accident detected. Location: " + location);
+    delay(5000); // Wait before continuing
+
+    // Allow time window for manual cancellation via button
+    int timer = 0;
+    while (timer < 10000) { // 10 seconds
+      if (digitalRead(BUTTON_PIN) == LOW) {
+        digitalWrite(BUZZER_PIN, LOW);
+        digitalWrite(LED_PIN, LOW);
+        sendSMS(" False alarm cancelled by driver.");
+        break;
+      }
+      delay(500);
+      timer += 500;
+    }
+
+    // Turn off alert if no button was pressed
+    digitalWrite(BUZZER_PIN, LOW);
+    digitalWrite(LED_PIN, LOW);
+  }
+
+  delay(1000); // Delay before next sensor read
+}
