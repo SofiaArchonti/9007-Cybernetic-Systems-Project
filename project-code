@@ -1,0 +1,141 @@
+
+#include <Wire.h>
+#include <Adafruit_MPU6050.h>
+#include <Adafruit_Sensor.h>
+#include <TinyGPSPlus.h>
+#include <HardwareSerial.h>
+#include <LiquidCrystal_I2C.h>
+
+// Object declarations
+Adafruit_MPU6050 mpu;
+TinyGPSPlus gps;
+LiquidCrystal_I2C lcd(0x27, 20, 4); // LCD 20x4, I2C address 0x27
+
+// Pin configuration
+#define BUZZER_PIN 14
+#define LED_PIN 15
+#define BUTTON_PIN 4
+#define CRASH_THRESHOLD 3.0
+
+// UART for GPS and GSM
+HardwareSerial SerialGPS(1); // RX=15, TX=2
+HardwareSerial SerialGSM(2); // RX=4, TX=14
+
+String phoneNumber = "+3069XXXXXXXX"; // Replace with actual number
+
+void sendSMS(String message) {
+  SerialGSM.println("AT+CMGF=1");
+  delay(100);
+  SerialGSM.println("AT+CMGS="" + phoneNumber + """);
+  delay(100);
+  SerialGSM.print(message);
+  delay(100);
+  SerialGSM.write(26); // CTRL+Z
+  delay(1000);
+}
+
+void setup() {
+  Serial.begin(115200);
+
+  lcd.begin(20, 4);       // Corrected: must include cols and rows
+  lcd.backlight();
+  lcd.setCursor(0, 0);
+  lcd.print("School Bus Monitor");
+  lcd.setCursor(0, 1);
+  lcd.print("Initializing...");
+
+  SerialGPS.begin(9600, SERIAL_8N1, 15, 2);
+  SerialGSM.begin(9600, SERIAL_8N1, 4, 14);
+
+  if (!mpu.begin()) {
+    lcd.clear();
+    lcd.setCursor(0, 0);
+    lcd.print("MPU6050 not found");
+    while (1);
+  }
+
+  pinMode(BUZZER_PIN, OUTPUT);
+  pinMode(LED_PIN, OUTPUT);
+  pinMode(BUTTON_PIN, INPUT_PULLUP);
+
+  lcd.setCursor(0, 2);
+  lcd.print("System Ready");
+  delay(2000);
+}
+
+void loop() {
+  while (SerialGPS.available() > 0) {
+    gps.encode(SerialGPS.read());
+  }
+
+  sensors_event_t a, g, temp;
+  mpu.getEvent(&a, &g, &temp);
+
+  float totalAcc = sqrt(
+    a.acceleration.x * a.acceleration.x +
+    a.acceleration.y * a.acceleration.y +
+    a.acceleration.z * a.acceleration.z
+  );
+
+  lcd.setCursor(0, 0);
+  lcd.print("Acceleration:     ");
+  lcd.setCursor(14, 0);
+  lcd.print(totalAcc, 1);
+  lcd.print("g");
+
+  lcd.setCursor(0, 1);
+  if (gps.location.isValid()) {
+    lcd.print("GPS: OK           ");
+  } else {
+    lcd.print("GPS: NO FIX       ");
+  }
+
+  if (totalAcc > CRASH_THRESHOLD) {
+    digitalWrite(BUZZER_PIN, HIGH);
+    digitalWrite(LED_PIN, HIGH);
+
+    lcd.clear();
+    lcd.setCursor(0, 0);
+    lcd.print("!!! CRASH ALERT !!!");
+    lcd.setCursor(0, 1);
+    lcd.print("Sending SMS...");
+
+    String location = "Location unavailable";
+    if (gps.location.isValid()) {
+      location = "https://maps.google.com/?q=" +
+                 String(gps.location.lat(), 6) + "," +
+                 String(gps.location.lng(), 6);
+    }
+
+    sendSMS("⚠ School bus accident! Location: " + location);
+    delay(5000);
+
+    int timer = 0;
+    lcd.setCursor(0, 2);
+    lcd.print("Awaiting cancel...");
+
+    while (timer < 10000) {
+      if (digitalRead(BUTTON_PIN) == LOW) {
+        digitalWrite(BUZZER_PIN, LOW);
+        digitalWrite(LED_PIN, LOW);
+        sendSMS(" False alarm. All OK.");
+        lcd.clear();
+        lcd.setCursor(0, 0);
+        lcd.print("Alarm Cancelled");
+        delay(2000);
+        break;
+      }
+      delay(500);
+      timer += 500;
+    }
+
+    digitalWrite(BUZZER_PIN, LOW);
+    digitalWrite(LED_PIN, LOW);
+    lcd.clear();
+    lcd.setCursor(0, 0);
+    lcd.print("Alarm Ended");
+    delay(2000);
+  }
+
+  delay(1000);
+}
